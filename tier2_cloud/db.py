@@ -78,6 +78,27 @@ class ModelVersion(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class RetrainRun(Base):
+    """Audit record for a continual retraining attempt (Phase 4)."""
+
+    __tablename__ = "retrain_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trigger: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))  # "promoted" | "rejected" | "skipped" | "failed"
+    promoted: Mapped[bool] = mapped_column(Boolean, default=False)
+    candidate_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    previous_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    base_samples: Mapped[int] = mapped_column(Integer, default=0)
+    db_labeled_samples: Mapped[int] = mapped_column(Integer, default=0)
+    extra_stream_samples: Mapped[int] = mapped_column(Integer, default=0)
+    last_scan_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 def make_engine(database_url: str) -> Engine:
     """Create an engine; SQLite connections may be used from FastAPI's worker threads."""
     connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}

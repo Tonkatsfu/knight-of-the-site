@@ -23,7 +23,7 @@
 └── tests/                   # Unit and integration test suite (pytest)
 ```
 
-## Quick Start (Phase 1, Phase 2 & Phase 3 Verification)
+## Quick Start (Phases 1–4 Verification)
 
 1. Install dependencies:
    ```powershell
@@ -34,7 +34,7 @@
    python scripts/prepare_tier1_urls.py
    python scripts/train_initial_models.py
    ```
-3. Run the full test suite (102 tests):
+3. Run the full test suite (110 tests):
    ```powershell
    python -m pytest tests/ -v
    ```
@@ -48,4 +48,12 @@
    python -m tier1_edge.cli http://paypal-account.com/login
    python -m tier1_edge.cli --sync
    python -m uvicorn tier1_edge.app:app --reload --port 8501
+   ```
+6. Run the Phase 4 continual retraining pipeline (promotes `v2` models and enables Tier 1 OTA sync):
+   ```powershell
+   python scripts/run_continual_retrain.py --include-stream --force
+   ```
+7. Run the Phase 5 system benchmark suite (writes metrics and figures into `reports/`):
+   ```powershell
+   python scripts/benchmark_system.py
    ```

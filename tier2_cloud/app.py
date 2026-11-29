@@ -7,6 +7,10 @@ Implements the HTTP contract consumed by `tier1_edge.inference_client.Tier1EdgeC
     GET  /api/v1/health                   -> liveness + active model versions
     GET  /api/v1/stats                    -> telemetry summary (counts, verdict split, latency)
     GET  /api/v1/events                   -> recent escalated scan events
+    POST /api/v1/events/{scan_id}/label   -> attach ground-truth label for continual retraining
+    GET  /api/v1/models                   -> list registered Tier 1 & Tier 2 model versions
+    GET  /api/v1/retrain/status           -> continual learning readiness & run history
+    POST /api/v1/retrain                  -> trigger continual retraining & OTA promotion
 
 Run locally:
     python -m uvicorn tier2_cloud.app:app --reload --port 8000
@@ -14,16 +18,16 @@ Run locally:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
 from shared.feature_schema import BINARY_PHISHING_LABEL, TIER1_FEATURES, validate_tier1_features
 from shared.lexical_extractor import extract_lexical_features
 from tier2_cloud.config import Settings
-from tier2_cloud.db import ScanEvent, init_db, make_engine
+from tier2_cloud.db import ModelVersion, ScanEvent, init_db, make_engine
 from tier2_cloud.heavy_extractor import HeavyFeatureExtractor
 from tier2_cloud.model_registry import (
     SAFE_VERSION_RE,
@@ -31,6 +35,7 @@ from tier2_cloud.model_registry import (
     get_active_model,
     resolve_tier1_onnx_path,
 )
+from tier2_cloud.retrainer import ContinualRetrainer, count_labeled_events
 from tier2_cloud.scoring import Tier2Scorer
 
 
@@ -50,16 +55,33 @@ class IngestRequest(BaseModel):
         return {name: int(value[name]) for name in TIER1_FEATURES}
 
 
+class LabelEventRequest(BaseModel):
+    """Ground-truth feedback payload for a previously ingested `ScanEvent`."""
+
+    label: Literal[0, 1]
+    label_source: str = Field(default="analyst_feedback", min_length=1, max_length=32)
+
+
+class RetrainRequest(BaseModel):
+    """Optional parameters when triggering continual retraining via HTTP."""
+
+    force: bool = True
+    include_stream_split: bool = False
+    include_base_train: bool = True
+    force_promote: bool = False
+
+
 def create_app(
     settings: Settings | None = None,
     *,
     extractor: HeavyFeatureExtractor | None = None,
     scorer: Tier2Scorer | None = None,
+    retrainer: ContinualRetrainer | None = None,
 ) -> FastAPI:
     """Create and wire a Tier 2 FastAPI instance.
 
-    Accepts optional `settings`, `extractor`, and `scorer` overrides so unit and integration tests
-    can run against an isolated SQLite database and deterministic offline probes.
+    Accepts optional `settings`, `extractor`, `scorer`, and `retrainer` overrides so unit and
+    integration tests can run against an isolated SQLite database and deterministic offline probes.
     """
     cfg = settings or Settings.from_env()
     engine = make_engine(cfg.database_url)
@@ -75,6 +97,13 @@ def create_app(
         cfg.models_dir / active_t2.filename,
         version=active_t2.version,
     )
+    continual_retrainer = retrainer or ContinualRetrainer(
+        session_factory,
+        cfg.models_dir,
+        scorer=tier2_scorer,
+        min_new_labels=cfg.retrain_min_new_labels,
+        max_f1_drop=cfg.retrain_max_f1_drop,
+    )
 
     api = FastAPI(
         title="Knight of the Site — Tier 2 Cloud Server",
@@ -85,6 +114,7 @@ def create_app(
     api.state.session_factory = session_factory
     api.state.extractor = heavy_extractor
     api.state.scorer = tier2_scorer
+    api.state.retrainer = continual_retrainer
 
     @api.get("/api/v1/health")
     def health() -> dict[str, Any]:
@@ -96,7 +126,7 @@ def create_app(
         }
 
     @api.post("/api/v1/ingest")
-    def ingest(req: IngestRequest) -> dict[str, Any]:
+    def ingest(req: IngestRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
         try:
             lexical_features = extract_lexical_features(req.url)
         except (TypeError, ValueError) as exc:
@@ -124,6 +154,9 @@ def create_app(
             session.add(event)
             session.commit()
             session.refresh(event)
+
+        if cfg.auto_retrain and req.user_reported and continual_retrainer.should_auto_retrain():
+            background_tasks.add_task(continual_retrainer.retrain, trigger="auto_threshold")
 
         return {
             "verdict": scored.verdict,
@@ -208,6 +241,71 @@ def create_app(
                 }
                 for r in rows
             ]
+
+    @api.post("/api/v1/events/{scan_id}/label")
+    def label_event(
+        scan_id: int,
+        req: LabelEventRequest,
+        background_tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
+        with session_factory() as session:
+            event = session.get(ScanEvent, scan_id)
+            if event is None:
+                raise HTTPException(status_code=404, detail=f"ScanEvent {scan_id} not found.")
+            event.label = int(req.label)
+            event.label_source = req.label_source
+            session.commit()
+            session.refresh(event)
+
+        total_labeled, new_labeled, _ = count_labeled_events(session_factory)
+        if cfg.auto_retrain and continual_retrainer.should_auto_retrain():
+            background_tasks.add_task(continual_retrainer.retrain, trigger="auto_threshold")
+
+        return {
+            "id": event.id,
+            "url": event.url,
+            "label": event.label,
+            "label_source": event.label_source,
+            "labeled_events_total": total_labeled,
+            "new_labeled_since_retrain": new_labeled,
+        }
+
+    @api.get("/api/v1/models")
+    def list_models() -> list[dict[str, Any]]:
+        with session_factory() as session:
+            rows = session.scalars(
+                select(ModelVersion).order_by(ModelVersion.id.desc())
+            ).all()
+            return [
+                {
+                    "id": r.id,
+                    "tier": r.tier,
+                    "version": r.version,
+                    "filename": r.filename,
+                    "sha256": r.sha256,
+                    "size_bytes": r.size_bytes,
+                    "metrics": r.metrics,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "is_active": r.is_active,
+                }
+                for r in rows
+            ]
+
+    @api.get("/api/v1/retrain/status")
+    def retrain_status() -> dict[str, Any]:
+        return continual_retrainer.status()
+
+    @api.post("/api/v1/retrain")
+    def trigger_retrain(req: RetrainRequest | None = None) -> dict[str, Any]:
+        opts = req or RetrainRequest()
+        result = continual_retrainer.retrain(
+            trigger="api",
+            include_stream_split=opts.include_stream_split,
+            include_base_train=opts.include_base_train,
+            force=opts.force,
+            force_promote=opts.force_promote,
+        )
+        return result.to_dict()
 
     return api
 
