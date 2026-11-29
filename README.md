@@ -57,3 +57,18 @@
    ```powershell
    python scripts/benchmark_system.py
    ```
+
+## Cloud Deployment (Option 1: Render Free PaaS ↔ Local Laptop Edge)
+
+1. Push your repository to GitHub (the included [Dockerfile](Dockerfile) and [render.yaml](render.yaml) automatically download the UCI ARFF dataset and build `models/tier2_v1.joblib` during the image build).
+2. In Render, choose **New → Blueprint**, connect your GitHub repo, and deploy `knight-tier2-cloud`. *(Optional: attach a PostgreSQL database and set `TIER2_DATABASE_URL` or `DATABASE_URL` if you want telemetry persisted across restarts.)*
+3. Once Render gives you a live URL (e.g. `https://knight-tier2-cloud.onrender.com`), point your local Tier 1 Edge client to it:
+   ```powershell
+   $env:TIER2_URL = "https://knight-tier2-cloud.onrender.com"
+   python -m uvicorn tier1_edge.app:app --port 8501
+   ```
+   Or test directly via the CLI:
+   ```powershell
+   python -m tier1_edge.cli http://paypal-account.com/login
+   python -m tier1_edge.cli --sync
+   ```

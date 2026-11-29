@@ -34,7 +34,7 @@ from shared.lexical_extractor import extract_lexical_features
 
 DEFAULT_TIER2_URL = "http://localhost:8000"
 DEFAULT_QUEUE_PATH = Path(__file__).resolve().parent / "offline_queue.json"
-DEFAULT_TIMEOUT_S = 3.0
+DEFAULT_TIMEOUT_S = 10.0
 PHISHING_DECISION_THRESHOLD = 0.5
 
 _SAFE_VERSION_RE = re.compile(r"^v\d+$")
@@ -98,11 +98,11 @@ class Tier1EdgeClient:
             raise ValueError(f"Require 0 <= low_thresh <= high_thresh <= 1, got ({low_thresh}, {high_thresh}).")
         self.low_thresh = low_thresh
         self.high_thresh = high_thresh
-        self.tier2_url = tier2_url
+        self.tier2_url = tier2_url.rstrip("/")
         self.queue_path = Path(queue_path)
         self.models_dir = Path(models_dir) if models_dir else Path(onnx_path).parent
         self._owns_http = http_client is None
-        self._http = http_client or httpx.Client(base_url=tier2_url, timeout=timeout_s)
+        self._http = http_client or httpx.Client(base_url=self.tier2_url, timeout=timeout_s)
         self._queue_lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._active = _build_model(str(onnx_path), fallback_version=Path(onnx_path).stem)

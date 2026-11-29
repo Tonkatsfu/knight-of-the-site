@@ -1,6 +1,7 @@
 """Tier 2 runtime settings, read from environment variables.
 
-    TIER2_DATABASE_URL         SQLAlchemy URL. Default: SQLite file `tier2_cloud/tier2.db`.
+    TIER2_DATABASE_URL         SQLAlchemy URL. Falls back to DATABASE_URL (Render/Railway),
+                               then SQLite file `tier2_cloud/tier2.db`.
                                Point at PostgreSQL in deployment, e.g.
                                postgresql+psycopg2://user:pass@db:5432/knight
     TIER2_MODELS_DIR           Directory holding tier1_vN.onnx / tier2_vN.joblib. Default: `models/`.
@@ -36,6 +37,15 @@ def _parse_bool_env(val: str | None, default: bool = False) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _normalize_database_url(url: str) -> str:
+    """Normalize PaaS Postgres URLs (`postgres://` or `postgresql://`) for SQLAlchemy + psycopg2."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://") :]
+    return url
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = DEFAULT_DATABASE_URL
@@ -58,8 +68,9 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         env = os.environ
+        raw_db_url = env.get("TIER2_DATABASE_URL") or env.get("DATABASE_URL") or DEFAULT_DATABASE_URL
         return cls(
-            database_url=env.get("TIER2_DATABASE_URL", DEFAULT_DATABASE_URL),
+            database_url=_normalize_database_url(raw_db_url),
             models_dir=Path(env.get("TIER2_MODELS_DIR", DEFAULT_MODELS_DIR)),
             extraction_budget_s=float(env.get("TIER2_EXTRACTION_BUDGET_S", DEFAULT_EXTRACTION_BUDGET_S)),
             tranco_path=Path(env.get("TIER2_TRANCO_PATH", DEFAULT_TRANCO_PATH)),

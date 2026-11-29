@@ -14,7 +14,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from tier1_edge.inference_client import DEFAULT_TIER2_URL, ModelSyncError, Tier1EdgeClient
+from tier1_edge.inference_client import (
+    DEFAULT_TIER2_URL,
+    DEFAULT_TIMEOUT_S,
+    ModelSyncError,
+    Tier1EdgeClient,
+)
 
 DEFAULT_MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "tier1_v1.onnx"
 
@@ -439,6 +444,7 @@ def create_edge_app(client: Tier1EdgeClient | None = None) -> FastAPI:
     edge = client or Tier1EdgeClient(
         os.environ.get("TIER1_ONNX_PATH", str(DEFAULT_MODEL_PATH)),
         tier2_url=os.environ.get("TIER2_URL", DEFAULT_TIER2_URL),
+        timeout_s=float(os.environ.get("TIER1_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
     )
     app = FastAPI(title="Knight of the Site — Tier 1 Mobile/Edge Simulator", version="1.0.0")
     app.state.edge_client = edge

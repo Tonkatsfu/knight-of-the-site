@@ -11,11 +11,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
 
-from tier1_edge.inference_client import DEFAULT_TIER2_URL, ModelSyncError, Tier1EdgeClient
+from tier1_edge.inference_client import (
+    DEFAULT_TIER2_URL,
+    DEFAULT_TIMEOUT_S,
+    ModelSyncError,
+    Tier1EdgeClient,
+)
 
 DEFAULT_MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "tier1_v1.onnx"
 
@@ -28,8 +34,22 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Knight of the Site — Tier 1 Mobile/Edge ONNX URL Scanner",
     )
     parser.add_argument("url", nargs="?", help="URL to classify")
-    parser.add_argument("--model", default=str(DEFAULT_MODEL_PATH), help="Path to Tier 1 .onnx model")
-    parser.add_argument("--tier2-url", default=DEFAULT_TIER2_URL, help="Tier 2 Cloud base URL")
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("TIER1_ONNX_PATH", str(DEFAULT_MODEL_PATH)),
+        help="Path to Tier 1 .onnx model",
+    )
+    parser.add_argument(
+        "--tier2-url",
+        default=os.environ.get("TIER2_URL", DEFAULT_TIER2_URL),
+        help="Tier 2 Cloud base URL",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=float(os.environ.get("TIER1_TIMEOUT_S", DEFAULT_TIMEOUT_S)),
+        help="HTTP timeout in seconds when talking to Tier 2",
+    )
     parser.add_argument("--report", action="store_true", help="Force escalation to Tier 2 as user-reported")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     parser.add_argument("--sync", action="store_true", help="Check Tier 2 for an OTA ONNX model update")
@@ -55,7 +75,11 @@ def _print_human(result: dict) -> None:
 def main(argv: Sequence[str] | None = None, *, client: Tier1EdgeClient | None = None) -> int:
     args = _build_parser().parse_args(argv)
     owns_client = client is None
-    edge = client or Tier1EdgeClient(args.model, tier2_url=args.tier2_url)
+    edge = client or Tier1EdgeClient(
+        args.model,
+        tier2_url=args.tier2_url,
+        timeout_s=args.timeout,
+    )
     try:
         if args.sync:
             try:

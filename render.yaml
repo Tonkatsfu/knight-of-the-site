@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: knight-tier2-cloud
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: TIER2_EXTRACTION_BUDGET_S
+        value: "2.5"
+      - key: TIER2_AUTO_RETRAIN
+        value: "false"
+      # Optional: attach a PostgreSQL connection string for persistent telemetry across restarts:
+      # - key: TIER2_DATABASE_URL
+      #   sync: false
